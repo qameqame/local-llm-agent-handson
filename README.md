@@ -1,172 +1,249 @@
-# ローカルLLMで作るAIエージェント ハンズオン (1〜2時間 / Python経験者向け)
+# pgvector-tutorial
 
-クラウドAPIを一切使わず、手元のPCだけでAIエージェントを動かします。使うのは [Ollama](https://ollama.com) とオープンウェイトモデル(Qwen2.5)です。
+A hands-on repository for building a RAG system from scratch using pgvector and the Gemini API, covering the full stack from Tool Use, AI Agents, and MCP to cloud deployment and production operations.
 
-> このハンズオンはDocker上で動くOllama(`docker run ... ollama/ollama`)でも、ネイティブインストールのOllamaでも同じ手順で進められます。すでにDocker版Ollamaが起動していて `qwen2.5:14b-instruct-q4_K_M` が入っている環境を前提にしています。
+## Overview
 
-## この資料のゴール
+This repository contains the source code for two Zenn books, also published as article series on Dev.to.
 
-- 「エージェント = LLM + ツール呼び出しのループ」という仕組みを、フレームワークを使わず自分の手で実装して理解する
-- Ollamaのtool calling APIを使い、単発のツール呼び出しからマルチターンのエージェントループまで組む
-- 最終的に、ローカルのテキストファイル群に対して質問応答できる「ファイル調査エージェント」を作る
-- ローカルLLMエージェントの限界(小さいモデルの信頼性、コンテキスト長など)を体感する
-
-## 前提
-
-- Python 3.10+ が使える
-- ターミナル操作に慣れている
-- Ollama(ネイティブ or Docker)が起動していて、`qwen2.5:14b-instruct-q4_K_M` など tool calling 対応モデルを取得済みであること(14Bクラスなのである程度メモリに余裕があると快適です。GPUがあればより高速です)
-
-## 全体の流れ (所要時間の目安)
-
-| ステップ | 内容 | 時間 |
-|---|---|---|
-| 0 | セットアップ(Ollama導入・モデルpull・疎通確認) | 15分 |
-| 1 | 単発のツール呼び出し(天気ツール) | 15分 |
-| 2 | マルチターン・エージェントループ(電卓ツール) | 20分 |
-| 3 | 実践: ローカルファイルを調べるエージェントを自作 | 30分 |
-| 4 | (発展) 複数ツール・エラーハンドリング・打ち切り条件 | 15分 |
-| 5 | まとめ・次のステップ(LangGraph/CrewAIへの発展) | 10分 |
+| Book | Topics | Zenn | Dev.to |
+|------|--------|------|--------|
+| Vol.1 | RAG · Tool Use · AI Agents · MCP · Cloud Deployment | [Zenn](https://zenn.dev/hkame/books/ai-architect-rag) | [Dev.to](https://dev.to/hiroki-kameyama/building-a-rag-system-from-scratch-with-pgvector-and-gemini-introduction-c8i) |
+| Vol.2 | Evals · Observability · Security · MLOps · Fine-tuning · Multi-Agent · Governance | [Zenn](https://zenn.dev/hkame/books/ai-architect-production) | [Dev.to](https://dev.to/hiroki-kameyama/taking-rag-to-production-evals-observability-security-and-beyond-introduction-44kb) |
 
 ---
 
-## ステップ0: セットアップ (15分)
+## Tech Stack
 
-### 0-1. Ollamaの起動確認
+| Category | Technology |
+|----------|-----------|
+| LLM / Embedding | Google Gemini API (gemini-2.5-flash / gemini-embedding-001) |
+| Vector DB | pgvector (PostgreSQL extension) |
+| MCP | FastMCP (stdio mode / HTTP mode) |
+| Cloud | Render (MCP server) × Supabase (pgvector DB) |
+| Observability | Langfuse v4 |
+| Fine-tuning | Hugging Face Transformers + PEFT (LoRA) |
+| CI/CD | GitHub Actions |
+| Language | Python 3.12 |
 
-Docker版Ollamaを使う場合、コンテナが起動しているか確認します。
+---
 
-```bash
-docker ps --filter "name=ollama"
+## Directory Structure
+
+```
+pgvector-tutorial/
+│
+├── 01_setup_db.py          # pgvector table and extension setup
+├── 02_create_index.py      # HNSW index creation
+├── 03_ingest.py            # Document embedding generation and storage
+├── 04_search.py            # Vector search and filtered search
+├── 05_rag.py               # RAG pipeline
+│
+├── 06_tool_basic.py        # Tool Use basics (autonomous tool selection)
+├── 07_tool_multi.py        # Multiple tool routing
+├── 08_tool_agent.py        # Agentic loop with conversation history
+│
+├── 09_agent_basic.py       # ReAct pattern (3-tool integration)
+├── 10_agent_memory.py      # Long-term memory (file persistence)
+├── 11_agent_planner.py     # Plan → Execute → Evaluate
+│
+├── 12_mcp_agent.py         # Agent via MCP client (stdio)
+├── 13_mcp_http_agent.py    # Agent via HTTP MCP server
+├── 14_multiagent.py        # Multi-agent execution script
+│
+├── mcp_server/
+│   ├── server.py           # MCP server (stdio mode)
+│   ├── server_http.py      # MCP server (HTTP mode)
+│   └── server_render.py    # MCP server for Render deployment
+│
+├── evals/
+│   ├── dataset.py          # Evaluation dataset (7 test cases)
+│   └── eval_rag.py         # Context Recall · Relevancy · Faithfulness
+│
+├── observability/
+│   ├── traced_rag.py       # RAG pipeline tracing with @observe()
+│   └── traced_agent.py     # Per-step agent tracing
+│
+├── security/
+│   ├── input_validator.py  # Prompt injection detection
+│   ├── output_validator.py # PII masking and leak detection
+│   ├── guardrails.py       # Rate limiting and security logging
+│   └── secure_rag.py       # RAG with guardrails
+│
+├── llmops/
+│   ├── prompt_registry.py  # Prompt version management (v1.0–v1.2)
+│   ├── ci_eval.py          # Quality gate (deploy only if Overall ≥ 75%)
+│   └── cost_tracker.py     # API cost tracking
+│
+├── finetuning/
+│   ├── prepare_dataset.py  # Convert to Alpaca format
+│   ├── train_lora.py       # Fine-tuning with LoRA (r=8)
+│   └── inference.py        # Compare base vs fine-tuned model
+│
+├── multiagent/
+│   ├── search_worker.py    # Specialized search worker
+│   ├── quality_worker.py   # Specialized quality check worker
+│   └── orchestrator.py     # Task decomposition and result synthesis
+│
+├── governance/
+│   ├── ai_registry.py      # AI system inventory
+│   ├── risk_assessor.py    # Risk assessment (EU AI Act compliant)
+│   ├── audit_logger.py     # Audit logging (Article 12 compliant)
+│   └── compliant_rag.py    # RAG with AI disclosure (Article 50 compliant)
+│
+└── .github/
+    └── workflows/
+        └── llmops.yml      # GitHub Actions CI/CD pipeline
 ```
 
-`STATUS` が `Up ...` になっていればOKです。ネイティブインストールの場合はOllamaアプリ(macOS/Windows)、または `ollama serve`(Linux)で起動してください。
+---
 
-### 0-2. モデルの確認
+## Setup
 
-tool calling(関数呼び出し)に対応したモデルを使います。今回は既に取得済みの **`qwen2.5:14b-instruct-q4_K_M`** を使います。
+### Prerequisites
 
-```bash
-docker exec -it <コンテナ名> ollama list
-```
+- Python 3.12 (pyenv recommended)
+- Docker
+- Google Gemini API key (get one at [AI Studio](https://aistudio.google.com))
 
-`qwen2.5:14b-instruct-q4_K_M` が表示されればOKです。無ければ以下で取得します。
-
-```bash
-docker exec -it <コンテナ名> ollama pull qwen2.5:14b-instruct-q4_K_M
-```
-
-> 補足: `qwen2.5` はQwen3系のような「思考(thinking)モード」には対応していないため、このハンズオンのコードでは `think=True` を使っていません。より新しいQwen3系モデル(`ollama pull qwen3`)を使う場合は、コード中の `chat()` 呼び出しに `think=True` を足すと、モデルの思考過程も見られます。
-
-### 0-3. Python環境
+### Installation
 
 ```bash
-python -m venv venv
-source venv/bin/activate  # Windowsは venv\Scripts\activate
+git clone https://github.com/qameqame/pgvector-tutorial.git
+cd pgvector-tutorial
+
+# Virtual environment
+python -m venv .venv
+source .venv/bin/activate
+
+# Dependencies
 pip install -r requirements.txt
 ```
 
-### 0-4. 疎通確認
+### Environment Variables
+
+Create a `.env` file with the following:
+
+```
+GEMINI_API_KEY=AIza...
+
+# Local DB
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=vectordb
+DB_USER=postgres
+DB_PASSWORD=password
+
+# Langfuse (Observability)
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_HOST=https://cloud.langfuse.com
+```
+
+### Start pgvector
 
 ```bash
-python step0_setup_check.py
+docker run -d \
+  --name pgvector-demo \
+  -e POSTGRES_PASSWORD=password \
+  -e POSTGRES_DB=vectordb \
+  -p 5432:5432 \
+  pgvector/pgvector:pg16
 ```
 
-「Ollamaサーバーに接続できました」「モデル応答」が表示されればOKです。
+### Initial Setup
 
-> **つまずきポイント**: `Connection refused` が出る場合はOllamaアプリ/サービスが起動していません。`curl http://localhost:11434` でも確認できます。
-
----
-
-## ステップ1: 単発のツール呼び出し (15分)
-
-`step1_single_tool.py` を開いてください。
-
-やっていることはシンプルです。
-
-1. Pythonの関数(`get_temperature`)を普通に定義する(型ヒントとdocstringが重要 — これがそのままツールのスキーマになる)
-2. `chat()` に `tools=[get_temperature]` として渡す
-3. モデルが「ツールを呼びたい」と判断すると、`response.message.tool_calls` に呼び出し内容(関数名・引数)が入って返ってくる
-4. こちらでその関数を実際に実行し、結果を `role: "tool"` のメッセージとして会話履歴に追加
-5. もう一度 `chat()` を呼ぶと、モデルがツールの結果を踏まえた最終回答を生成する
-
-これが「LLMがツールを選ぶ」→「アプリ側がツールを実行する」→「結果をLLMに戻す」という、AIエージェントの最小単位です。フレームワークが自動でやっている処理を、まず生で書いて体験します。
-
-**実行**: `python step1_single_tool.py`
-
-**演習**: `get_temperature` の隣に `get_conditions`(天気概況)ツールを追加し、`tools=[get_temperature, get_conditions]` にして、「ニューヨークの気温と天気を教えて」に両方答えさせてみましょう。
-
----
-
-## ステップ2: マルチターン・エージェントループ (20分)
-
-`step2_agent_loop.py` を開いてください。
-
-ステップ1は「ツール呼び出しは1回だけ」という前提でした。実際のタスクは複数ステップの計算・調査が必要になることが多いです。そこで `while True` ループにして、モデルがツール呼び出しをやめるまで繰り返します。
-
-```python
-while True:
-    response = chat(model=MODEL, messages=messages, tools=[add, multiply])
-    messages.append(response.message)
-    if response.message.tool_calls:
-        for tc in response.message.tool_calls:
-            result = available_functions[tc.function.name](**tc.function.arguments)
-            messages.append({"role": "tool", "tool_name": tc.function.name, "content": str(result)})
-    else:
-        break  # ツール呼び出しがなくなったら終了 = 最終回答
+```bash
+python 01_setup_db.py
+python 02_create_index.py
+python 03_ingest.py
 ```
 
-各ターンで `response.message.content`(発話)を表示するようにしているので、モデルが「まず足し算をして、その結果を掛け算する」と計算を分解しながらツールを呼んでいく様子が見えます(Qwen3系のモデルを使う場合は `think=True` を足すと、より詳細な思考過程 `response.message.thinking` も取得できます)。
+---
 
-**実行**: `python step2_agent_loop.py`(お題: `(11434 + 12341) * 412` をツール経由で計算させる)
+## Usage
 
-**観察ポイント**: なぜLLMに直接計算させず、わざわざツール(電卓)を使わせるのか? → LLMは大きな桁の掛け算を間違えやすいため、正確な処理は外部ツールに委譲するのがエージェント設計の基本です。
+### RAG Pipeline
+
+```bash
+python 05_rag.py
+```
+
+### Start MCP Server (stdio mode)
+
+```bash
+python mcp_server/server.py
+```
+
+### Multi-Agent System
+
+```bash
+python 14_multiagent.py
+```
+
+### Quality Evaluation (Evals)
+
+```bash
+python evals/eval_rag.py
+```
+
+### CI Quality Gate
+
+```bash
+python llmops/ci_eval.py
+```
+
+### Governance-Compliant RAG
+
+```bash
+python governance/compliant_rag.py
+```
 
 ---
 
-## ステップ3: 実践 — ローカルファイル調査エージェント (30分)
+## Cloud Architecture
 
-ここからが本番です。`step3_file_agent_starter.py` に、TODOを埋める形で以下のツールを実装します。
-
-- `list_files(directory: str) -> str`: 指定ディレクトリのファイル一覧を返す
-- `read_file(path: str) -> str`: ファイルの中身を返す(長すぎる場合は先頭N文字に切り詰める)
-- `search_files(directory: str, keyword: str) -> str`: ディレクトリ内のファイルからキーワードを含む行を検索する
-
-これらをエージェントループに渡すと、「`sample_docs/` フォルダの中にAPIキーの設定方法についてのメモはありますか?あれば内容を要約して」のような質問に、モデル自身が「まず一覧を見る→怪しいファイルを検索→中身を読む→要約する」と多段階で行動できるようになります。
-
-完成版は `step3_file_agent_solution.py` にあるので、詰まったら参照してください。
-
-**実行**: `python step3_file_agent_solution.py`(`sample_docs/` にサンプルのメモを3つ用意しています)
-
-**演習**: `sample_docs/` に自分でファイルを追加し、質問を変えて試してみましょう。
+```
+MCP Server  → Render (https://pgvector-tutorial.onrender.com/mcp)
+pgvector DB → Supabase (Connection Pooler / port 6543)
+```
 
 ---
 
-## ステップ4 (発展): 安全装置を入れる (15分)
+## Design Decisions
 
-`step3_file_agent_solution.py` には以下の安全策を入れています。実務で使うなら必須の考え方です。
+### Why pgvector instead of a dedicated vector DB?
 
-- **最大ループ回数の制限**: 無限ループ・無限ツール呼び出しを防ぐため `MAX_TURNS` で打ち切る
-- **不明なツール名のハンドリング**: モデルが存在しないツール名を呼んだ場合にエラーで落ちず、「不明なツール」という結果を返して継続する
-- **出力の切り詰め**: `read_file` はファイル全体を返すとコンテキスト長を圧迫するため、先頭数千文字に制限する
-- **書き込み系ツールの確認**: もし `write_file` のような破壊的操作をツール化する場合は、実行前に人間の承認を挟む(human-in-the-loop)のが安全
+Three reasons: it integrates with existing PostgreSQL infrastructure, allows SQL and vector search in the same query, and delivers comparable performance for mid-scale workloads (up to a few million documents).
 
-**ディスカッション**: 8B程度の小さいモデルはツール呼び出しの判断を誤ったり、同じツールを無駄に繰り返し呼んだりします。これをどう緩和するか(プロンプトで手順を明示する、ツール数を絞る、大きいモデルに切り替える等)を参加者同士で話してみましょう。
+### Why 768 dimensions for Gemini Embedding?
+
+`gemini-embedding-001` outputs 3072 dimensions by default, but pgvector's HNSW index has a 2000-dimension limit. Setting `output_dimensionality=768` stays well within that limit with negligible impact on retrieval quality.
+
+### Why LoRA rank 8?
+
+`r=8` strikes the right balance — more expressive than `r=4`, more memory-efficient than `r=16`. Training completes in under 2 minutes on CPU.
+
+### EU AI Act compliance scope
+
+This RAG system is classified as **Limited Risk (chatbot)** under the EU AI Act, with a risk score of 0.18 (LOW). Compliance is established by implementing an AI disclosure notice (Article 50) and an audit log (Article 12).
 
 ---
 
-## まとめ・次のステップ (10分)
+## Articles
 
-今日書いたのは「LLM + ツール呼び出しのforループ」という、あらゆるエージェントフレームワークの内部にある最小構成です。これが理解できていると、フレームワークが何を肩代わりしてくれているのかが分かるようになります。
+### Zenn Books
+- **Vol.1**: [RAG Implementation Guide for AI Beginners](https://zenn.dev/hkame/books/ai-architect-rag)
+- **Vol.2**: [Production Operations Guide for AI Architects](https://zenn.dev/hkame/books/ai-architect-production)
 
-次のステップとしておすすめの方向性です。
+### Dev.to Series
+- **Vol.1**: [RAG Implementation Guide for AI Architects](https://dev.to/hiroki-kameyama/building-a-rag-system-from-scratch-with-pgvector-and-gemini-introduction-c8i)
+- **Vol.2**: [Production Operations Guide for AI Architects](https://dev.to/hiroki-kameyama/taking-rag-to-production-evals-observability-security-and-beyond-introduction-44kb)
 
-- **LangGraph**: 状態遷移・リトライ・チェックポイントを扱う本格的なエージェントを組みたい場合
-- **CrewAI**: 「役割(role)」を持つ複数エージェントを協調させるマルチエージェントを、比較的少ないコードで試したい場合
-- **モデルのスケールアップ**: より複雑な判断をさせたい場合、Qwen3 30B-A3B(MoE)やLlama 3.3 70Bなど、より大きいモデルの方が計画能力が高い
-- **ハイブリッド構成**: 軽量なタスクはローカルモデル、重要な判断だけクラウドのフロンティアモデルに投げる構成も実務では一般的
+---
 
-## 参考リンク
+## Author
 
-- [Ollama Tool calling 公式ドキュメント](https://docs.ollama.com/capabilities/tool-calling)
-- [Ollama公式ブログ: Tool support](https://ollama.com/blog/tool-support)
+**Hiroki Kameyama**
+- Zenn: [@hkame](https://zenn.dev/hkame)
+- GitHub: [@qameqame](https://github.com/qameqame)
